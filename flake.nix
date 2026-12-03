@@ -2,15 +2,15 @@
   description = "Google Antigravity 2 Linux package with New Window desktop action, Window menu button, and tray entry";
 
   inputs = {
-    antigravity-nix.url = "github:jacopone/antigravity-nix";
-    nixpkgs.follows = "antigravity-nix/nixpkgs";
+    llm-agents.url = "github:numtide/llm-agents.nix";
+    nixpkgs.follows = "llm-agents/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
   outputs =
     {
       self,
-      antigravity-nix,
+      llm-agents,
       nixpkgs,
       flake-utils,
     }:
@@ -30,20 +30,17 @@
 
         patchLib = import ./nix/patch-antigravity.nix {
           inherit pkgs;
-          antigravityNixPath = antigravity-nix.outPath;
+          defaultBasePackage = llm-agents.packages.${system}.antigravity-hub;
           repoRoot = self;
         };
 
-        google-antigravity = patchLib.patchFhs { };
-        google-antigravity-no-fhs = patchLib.patchNoFhs { };
-        google-antigravity-no-fhs-strict = patchLib.patchNoFhs { strictPatches = true; };
+        google-antigravity = patchLib.patch { };
+        google-antigravity-strict = patchLib.patch { strictPatches = true; };
       in
       {
         packages = {
           default = google-antigravity;
-          inherit google-antigravity google-antigravity-no-fhs;
-          google-antigravity-ide = antigravity-nix.packages.${system}.google-antigravity-ide;
-          google-antigravity-cli = antigravity-nix.packages.${system}.google-antigravity-cli;
+          inherit google-antigravity;
         };
 
         checks = {
@@ -55,13 +52,13 @@
             touch "$out"
           '';
 
-          verify-no-fhs = pkgs.runCommand "verify-antigravity-no-fhs-new-window" {
+          verify = pkgs.runCommand "verify-antigravity-new-window" {
             nativeBuildInputs = [ pkgs.nodejs ];
           } ''
             node ${self}/scripts/verify-patch-report.mjs \
               --strict \
-              --desktop "${google-antigravity-no-fhs-strict}/share/applications/antigravity.desktop" \
-              "${google-antigravity-no-fhs-strict}/share/antigravity-new-window/patch-report.json"
+              --desktop "${google-antigravity-strict}/share/applications/antigravity-hub.desktop" \
+              "${google-antigravity-strict}/share/antigravity-new-window/patch-report.json"
             touch "$out"
           '';
         };
@@ -70,7 +67,6 @@
           buildInputs = with pkgs; [
             nodejs
             asar
-            pigz
             jq
             gh
           ];
@@ -83,15 +79,12 @@
         let
           patchLib = import ./nix/patch-antigravity.nix {
             pkgs = final;
-            antigravityNixPath = antigravity-nix.outPath;
+            defaultBasePackage = llm-agents.packages.${final.stdenv.hostPlatform.system}.antigravity-hub;
             repoRoot = self;
           };
         in
         {
-          google-antigravity = patchLib.patchFhs { };
-          google-antigravity-no-fhs = patchLib.patchNoFhs { };
-          google-antigravity-ide = antigravity-nix.packages.${final.stdenv.hostPlatform.system}.google-antigravity-ide;
-          google-antigravity-cli = antigravity-nix.packages.${final.stdenv.hostPlatform.system}.google-antigravity-cli;
+          google-antigravity = patchLib.patch { };
           antigravityNewWindowLib = patchLib;
         };
     };

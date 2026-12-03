@@ -43,10 +43,10 @@ jobs:
       - name: Run flake checks
         run: nix flake check --print-build-logs
 
-      - name: Build and verify FHS package
+      - name: Build and verify package
         run: |
           nix build .#google-antigravity --print-build-logs
           nix shell nixpkgs#nodejs -c node scripts/verify-patch-report.mjs \
             --strict \
-            --desktop result/share/applications/antigravity.desktop \
+            --desktop result/share/applications/antigravity-hub.desktop \
             result/share/antigravity-new-window/patch-report.json

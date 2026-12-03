@@ -34,16 +34,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Update antigravity-nix flake input
+      - name: Update llm-agents flake input
         id: update
         run: |
-          nix flake update antigravity-nix
+          nix flake update llm-agents
           if git diff --quiet flake.lock; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
-          upstream_path=$(nix eval --raw .#inputs.antigravity-nix.outPath 2>/dev/null || nix flake metadata --json | jq -r '.locks.nodes."antigravity-nix".locked.rev')
+          upstream_path=$(nix eval --raw .#inputs.llm-agents.outPath 2>/dev/null || nix flake metadata --json | jq -r '.locks.nodes."llm-agents".locked.rev')
           echo "upstream_ref=$upstream_path" >> "$GITHUB_OUTPUT"
 
       - name: Verify unit tests and Nix builds (strict)
@@ -54,7 +54,7 @@ jobs:
           nix build .#google-antigravity --print-build-logs
           nix shell nixpkgs#nodejs -c node scripts/verify-patch-report.mjs \
             --strict \
-            --desktop result/share/applications/antigravity.desktop \
+            --desktop result/share/applications/antigravity-hub.desktop \
             result/share/antigravity-new-window/patch-report.json
           app_version=$(jq -r '.appVersion' result/share/antigravity-new-window/patch-report.json)
           echo "app_version=$app_version" >> "$GITHUB_ENV"
@@ -65,10 +65,10 @@ jobs:
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore: update antigravity-nix (${{ env.app_version }})"
-          title: "chore: update antigravity-nix (${{ env.app_version }})"
+          commit-message: "chore: update llm-agents (${{ env.app_version }})"
+          title: "chore: update llm-agents (${{ env.app_version }})"
           body: |
-            Automated update of `antigravity-nix` flake input to Antigravity `${{ env.app_version }}`.
+            Automated update of `llm-agents` flake input to Antigravity `${{ env.app_version }}`.
 
             ### Verification
             - `node --test tests/*.test.mjs` passed
