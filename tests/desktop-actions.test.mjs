@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { hasDesktopNewWindowPatch, renderDesktopActions } from "../scripts/render-desktop-actions.mjs";
-import { verifyDesktopFile, verifyPatchReport } from "../scripts/verify-patch-report.mjs";
+import { verifyDesktopDir, verifyDesktopFile, verifyPatchReport } from "../scripts/verify-patch-report.mjs";
 
 const DESKTOP_SAMPLE = `[Desktop Entry]
 Categories=Development;IDE
@@ -99,4 +99,22 @@ test("verifyPatchReport enforces strict mode on drift", () => {
   );
   assert.equal(summary.appliedCount, 1);
   assert.equal(summary.driftedCount, 0);
+});
+
+test("verifyDesktopDir validates any .desktop filename and rejects empty directories", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-desktop-dir-"));
+  try {
+    assert.throws(() => verifyDesktopDir(tmpDir), /No \.desktop files found/);
+
+    const rendered = renderDesktopActions(DESKTOP_SAMPLE, true);
+    fs.writeFileSync(path.join(tmpDir, "antigravity-app.desktop"), rendered);
+    const verified = verifyDesktopDir(tmpDir);
+    assert.equal(verified.length, 1);
+    assert.ok(verified[0].endsWith("antigravity-app.desktop"));
+
+    fs.writeFileSync(path.join(tmpDir, "antigravity-hub.desktop"), DESKTOP_SAMPLE);
+    assert.throws(() => verifyDesktopDir(tmpDir), /missing new-window action/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

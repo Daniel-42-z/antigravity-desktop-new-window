@@ -24,8 +24,15 @@ let
     );
 
   renderDesktopSnippet = ''
-    desktopFile="$out/share/applications/antigravity-hub.desktop"
-    if [ -f "$desktopFile" ]; then
+    appsDir="$out/share/applications"
+    shopt -s nullglob
+    desktopFiles=("$appsDir"/*.desktop)
+    shopt -u nullglob
+    if [ "''${#desktopFiles[@]}" -eq 0 ]; then
+      echo "ERROR: expected at least one .desktop file in $appsDir after copyDesktopItems" >&2
+      exit 1
+    fi
+    for desktopFile in "''${desktopFiles[@]}"; do
       if [ -L "$desktopFile" ]; then
         cp --remove-destination "$(readlink -f "$desktopFile")" "$desktopFile"
       fi
@@ -35,10 +42,7 @@ let
         --input "$desktopFile" \
         --output "$desktopFile.tmp"
       mv "$desktopFile.tmp" "$desktopFile"
-    else
-      echo "ERROR: expected $desktopFile to exist after copyDesktopItems" >&2
-      exit 1
-    fi
+    done
   '';
 in
 {

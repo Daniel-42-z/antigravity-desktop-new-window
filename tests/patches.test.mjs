@@ -457,3 +457,169 @@ test("patchExtractedAsar handles drift gracefully when non-strict and fails when
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("applySecondInstancePatch handles >600 chars before activation, renamed guards, and custom focus", () => {
+  const padding = `// ${"x".repeat(750)}\n`;
+  const mainResilient = MAIN_FIXTURE.replaceAll("commandLine", "args")
+    .replace(
+      "electron_1.app.on('second-instance', (_event, args) => {",
+      `electron_1.app.on('second-instance', (_event, args) => {\n${padding}`,
+    )
+    .replace("!HEADLESS && hasStartedMainApplication", "canActivateWindow")
+    .replace("electron_1.app.focus({ steal: true });", "electron_1.app.focus();");
+
+  const res = applySecondInstancePatch(mainResilient);
+  assert.equal(res.status, "applied");
+  assert.equal(applySecondInstancePatch(res.content).status, "already-applied");
+
+  const calls = [];
+  let secondInstanceHandler = null;
+  const mockRequire = (id) => {
+    if (id === "electron") {
+      return {
+        app: {
+          on: (event, cb) => {
+            if (event === "second-instance") secondInstanceHandler = cb;
+          },
+          focus: () => calls.push(["focus"]),
+          getName: () => "Antigravity",
+          quit: () => {},
+        },
+      };
+    }
+    if (id === "./utils") {
+      return {
+        createWindow: (url, storage, opts) => calls.push(["createWindow", url, storage, opts]),
+        showOrCreateWindow: (port) => calls.push(["showOrCreateWindow", port]),
+      };
+    }
+    if (id === "./languageServer") return { getLsPort: () => 45678 };
+    if (id === "./constants") return { WINDOW_ORIGIN: "https://127.0.0.1" };
+    if (id === "./tray") return { createTray: () => {} };
+    throw new Error(`Unexpected require: ${id}`);
+  };
+
+  vm.runInNewContext(res.content, { require: mockRequire, console, process, canActivateWindow: true });
+  secondInstanceHandler({}, ["antigravity", "--new-window"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["createWindow", "https://127.0.0.1:45678/", { id: "storage" }, { cascade: true }],
+    ["focus"],
+  ]);
+});
+
+test("applyTrayNewWindowPatch handles extra fields, reordered properties, and block click handlers", () => {
+  const mainTray = `"use strict";
+const electron_1 = require("electron");
+const utils_1 = require("./utils");
+const languageServer_1 = require("./languageServer");
+const constants_1 = require("./constants");
+const tray_1 = require("./tray");
+let storageManager = { id: "storage" };
+const DEV_URL = undefined;
+(0, tray_1.createTray)([
+    {
+        id: 'open-app',
+        accelerator: 'CmdOrCtrl+O',
+        click: () => {
+            const port = (0, languageServer_1.getLsPort)();
+            (0, utils_1.showOrCreateWindow)(port);
+        },
+        label: \`Open \${electron_1.app.getName()}\`
+    }
+]);
+`;
+  const res = applyTrayNewWindowPatch(mainTray);
+  assert.equal(res.status, "applied");
+  assert.equal(applyTrayNewWindowPatch(res.content).status, "already-applied");
+
+  let trayTemplate = null;
+  const calls = [];
+  const mockRequire = (id) => {
+    if (id === "electron") {
+      return {
+        app: {
+          focus: (opts) => calls.push(["focus", opts]),
+          getName: () => "Antigravity",
+        },
+      };
+    }
+    if (id === "./utils") {
+      return {
+        createWindow: (url, storage, opts) => calls.push(["createWindow", url, storage, opts]),
+        showOrCreateWindow: () => {},
+      };
+    }
+    if (id === "./languageServer") return { getLsPort: () => 54321 };
+    if (id === "./constants") return { WINDOW_ORIGIN: "https://127.0.0.1" };
+    if (id === "./tray") return { createTray: (tpl) => { trayTemplate = tpl; } };
+    throw new Error(`Unexpected require: ${id}`);
+  };
+
+  vm.runInNewContext(res.content, { require: mockRequire, console, process });
+  const newWindowItem = trayTemplate.find((item) => item.label === "New Window");
+  assert.ok(newWindowItem);
+  newWindowItem.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["createWindow", "https://127.0.0.1:54321/", { id: "storage" }, { cascade: true }],
+    ["focus", { steal: true }],
+  ]);
+});
+
+test("applyIpcWindowNewPatch works with refactored window:close and without top-level imports", async () => {
+  const ipcMinimal = `"use strict";
+const electron_1 = require("electron");
+function registerIpcHandlers(storageManager) {
+    electron_1.ipcMain.handle('window:close', async (event) => {
+        const target = resolveAnyWindow(event?.sender, { reason: 'close' });
+        target?.destroy();
+    });
+}
+module.exports = { registerIpcHandlers };
+`;
+  const res = applyIpcWindowNewPatch(ipcMinimal);
+  assert.equal(res.status, "applied");
+  assert.equal(applyIpcWindowNewPatch(res.content).status, "already-applied");
+
+  const handlers = new Map();
+  const calls = [];
+  const mockRequire = (id) => {
+    if (id === "electron") {
+      return {
+        ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+        app: { focus: (opts) => calls.push(["focus", opts]) },
+      };
+    }
+    if (id === "./utils") {
+      return {
+        createWindow: (url, storage, opts) => calls.push(["createWindow", url, storage, opts]),
+      };
+    }
+    if (id === "./wcvIpcHandlers") return { isAuthorizedHubMainFrameEvent: () => true };
+    if (id === "./remote/windowBackends") return { remoteBackendOf: () => null };
+    if (id === "./constants") return { WINDOW_ORIGIN: "https://127.0.0.1" };
+    if (id === "./languageServer") return { getLsPort: () => 60001 };
+    throw new Error(`Unexpected require: ${id}`);
+  };
+
+  const mod = { exports: {} };
+  vm.runInNewContext(res.content, { require: mockRequire, module: mod, exports: mod.exports, process });
+  mod.exports.registerIpcHandlers({ id: "storage" });
+  const handler = handlers.get("window:new");
+  assert.ok(handler);
+  assert.equal(await handler({ sender: {}, senderFrame: {} }), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["createWindow", "https://127.0.0.1:60001/", { id: "storage" }, { cascade: true }],
+    ["focus", { steal: true }],
+  ]);
+});
+
+test("applyPreloadWindowMenuPatch works without isRemoteWindow bootstrap block", () => {
+  const preloadMinimal = `"use strict";
+const electron_1 = require("electron");
+// Refactored startup with no isRemoteWindow guard
+setupEverything();
+`;
+  const res = applyPreloadWindowMenuPatch(preloadMinimal);
+  assert.equal(res.status, "applied");
+  assert.equal(applyPreloadWindowMenuPatch(res.content).status, "already-applied");
+});

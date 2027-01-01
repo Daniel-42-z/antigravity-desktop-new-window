@@ -2,7 +2,7 @@
 
 Declarative Nix flake layered on top of `antigravity-hub` from [`numtide/llm-agents.nix`](https://github.com/numtide/llm-agents.nix) that adds **New Window** support (opening a fresh window in the **same running Antigravity session**) to Google Antigravity 2 Desktop on Linux:
 
-- **Desktop launcher action**: `[Desktop Action new-window]` in `antigravity-hub.desktop` (`antigravity --new-window`), handled in Electron's `second-instance` listener.
+- **Desktop launcher action**: `[Desktop Action new-window]` in the package's `.desktop` entry under `share/applications/` (`antigravity --new-window`), handled in Electron's `second-instance` listener.
 - **In-app `Window → New Window` button**: Injected at the top of the existing frameless `Window` dropdown (`Ctrl+Shift+N`), preserving the single-bar UI without modifying `resources/bin/language_server`.
 - **System tray menu**: `New Window` entry right below `Open Antigravity`.
 

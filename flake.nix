@@ -57,7 +57,7 @@
           } ''
             node ${self}/scripts/verify-patch-report.mjs \
               --strict \
-              --desktop "${google-antigravity-strict}/share/applications/antigravity-hub.desktop" \
+              --desktop-dir "${google-antigravity-strict}/share/applications" \
               "${google-antigravity-strict}/share/antigravity-new-window/patch-report.json"
             touch "$out"
           '';

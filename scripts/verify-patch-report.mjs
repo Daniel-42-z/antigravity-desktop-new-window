@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 
 const APPLIED_STATUSES = new Set(["applied", "already-applied"]);
 
@@ -45,22 +46,43 @@ export function verifyDesktopFile(desktopContent) {
   }
 }
 
+export function verifyDesktopDir(dirPath) {
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const desktopFiles = entries
+    .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith(".desktop"))
+    .map((entry) => path.join(dirPath, entry.name))
+    .sort();
+
+  if (desktopFiles.length === 0) {
+    throw new Error(`No .desktop files found in ${dirPath}`);
+  }
+
+  for (const filePath of desktopFiles) {
+    verifyDesktopFile(fs.readFileSync(filePath, "utf8"));
+  }
+  return desktopFiles;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   let strict = false;
   let reportPath = "";
   let desktopPath = "";
+  let desktopDir = "";
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--strict") strict = true;
     else if (arg === "--desktop") desktopPath = args[++i] ?? "";
+    else if (arg === "--desktop-dir") desktopDir = args[++i] ?? "";
     else if (!reportPath) reportPath = arg;
     else throw new Error(`Unexpected argument: ${arg}`);
   }
 
   if (!reportPath) {
-    console.error("Usage: verify-patch-report.mjs [--strict] [--desktop <path>] <patch-report.json>");
+    console.error(
+      "Usage: verify-patch-report.mjs [--strict] [--desktop <path> | --desktop-dir <dir>] <patch-report.json>",
+    );
     process.exit(1);
   }
 
@@ -72,6 +94,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     });
     if (desktopPath) {
       verifyDesktopFile(fs.readFileSync(desktopPath, "utf8"));
+    }
+    if (desktopDir) {
+      verifyDesktopDir(desktopDir);
     }
     console.log(
       `Verified patch report (appVersion=${summary.appVersion}, applied=${summary.appliedCount}, drifted=${summary.driftedCount})`,

@@ -1,3 +1,5 @@
+import { findMatchingDelimiter, skipTrivia, splitTopLevelObjects } from "./js-scan.mjs";
+
 export const NEW_WINDOW_ARGS = ["--new-window", "--antigravity-new-window"];
 
 function findUniqueMatch(source, pattern) {
@@ -30,37 +32,83 @@ export function applySecondInstancePatch(source) {
     return { status: "already-applied", content: source };
   }
 
-  const match = findUniqueMatch(
+  const listenerMatch = findUniqueMatch(
     source,
-    /([A-Za-z_$][\w$]*)\.app\.on\(\s*(['"])second-instance\2\s*,\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*([A-Za-z_$][\w$]*)\s*\)\s*=>\s*\{[\s\S]{0,600}?(if\s*\(\s*!HEADLESS\s*&&\s*hasStartedMainApplication\s*\)\s*\{\s*\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.showOrCreateWindow\s*\)\(\s*\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.getLsPort\s*\)\(\)\s*\);\s*\1\.app\.focus\(\s*\{\s*steal:\s*true\s*\}\s*\);\s*\})/g,
+    /([A-Za-z_$][\w$]*)\.app\.on\(\s*(['"])second-instance\2\s*,\s*(?:async\s*)?(?:\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)(?:\s*,[^)]*)?\)\s*=>|function\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)(?:\s*,[^)]*)?\))\s*\{/g,
   );
-  if (!match) {
+  if (!listenerMatch) {
     return {
       status: "drift",
-      reason: "Could not uniquely locate app.on('second-instance', ...) window activation block in dist/main.js",
+      reason: "Could not uniquely locate app.on('second-instance', ...) listener in dist/main.js",
       content: source,
     };
   }
 
-  const [fullMatch, electronMod, , argvName, oldIfBlock, utilsMod, lsMod] = match;
+  const argvName = listenerMatch[4] || listenerMatch[6];
+  const bodyOpenIdx = listenerMatch.index + listenerMatch[0].length - 1;
+  const bodyCloseIdx = findMatchingDelimiter(source, bodyOpenIdx, "{", "}");
+  if (bodyCloseIdx === -1) {
+    return {
+      status: "drift",
+      reason: "Could not find closing brace for app.on('second-instance', ...) callback in dist/main.js",
+      content: source,
+    };
+  }
+
+  const body = source.slice(bodyOpenIdx + 1, bodyCloseIdx);
+  const callMatch = findUniqueMatch(
+    body,
+    /(?:\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.showOrCreateWindow\s*\)|([A-Za-z_$][\w$]*)\.showOrCreateWindow|\bshowOrCreateWindow)\s*\(/g,
+  );
+  if (!callMatch) {
+    return {
+      status: "drift",
+      reason: "Could not uniquely locate showOrCreateWindow(...) call inside second-instance listener in dist/main.js",
+      content: source,
+    };
+  }
+
+  const callOpenParenIdx = callMatch.index + callMatch[0].length - 1;
+  const callCloseParenIdx = findMatchingDelimiter(body, callOpenParenIdx, "(", ")");
+  if (callCloseParenIdx === -1) {
+    return {
+      status: "drift",
+      reason: "Could not find closing parenthesis for showOrCreateWindow(...) call in dist/main.js",
+      content: source,
+    };
+  }
+
+  const originalCall = body.slice(callMatch.index, callCloseParenIdx + 1);
+  const utilsMod = callMatch[1] || callMatch[2] || findModuleName(source, "./utils");
+  const lsMod = findModuleName(source, "./languageServer");
   const constantsMod = findConstantsModuleName(source);
-  const windowOriginExpr = constantsMod ? `${constantsMod}.WINDOW_ORIGIN` : "'https://127.0.0.1'";
 
-  const replacementIfBlock =
-    `${marker}` +
-    `if (!HEADLESS && hasStartedMainApplication) { ` +
-    `const __agyHasDeepLink = ${argvName}.some((arg) => typeof arg === 'string' && arg.startsWith(\`\${PROTOCOL}://\`)); ` +
-    `const __agyWantsNewWindow = !__agyHasDeepLink && !sshHostFromArgs(${argvName}) && ${argvName}.some((arg) => arg === '--new-window' || arg === '--antigravity-new-window'); ` +
+  const createWindowExpr = utilsMod
+    ? `(0, ${utilsMod}.createWindow)`
+    : `require('./utils').createWindow`;
+  const lsPortExpr = lsMod
+    ? `(0, ${lsMod}.getLsPort)()`
+    : `require('./languageServer').getLsPort()`;
+  const windowOriginExpr = constantsMod
+    ? `${constantsMod}.WINDOW_ORIGIN`
+    : `require('./constants').WINDOW_ORIGIN`;
+
+  const replacementCall =
+    `(() => { ${marker}` +
+    `const __agyProtocol = typeof PROTOCOL === 'string' && PROTOCOL ? PROTOCOL : 'antigravity'; ` +
+    `const __agyHasDeepLink = ${argvName}.some((arg) => typeof arg === 'string' && arg.startsWith(\`\${__agyProtocol}://\`)); ` +
+    `const __agyHasSshHost = typeof sshHostFromArgs === 'function' ? Boolean(sshHostFromArgs(${argvName})) : ${argvName}.some((arg) => typeof arg === 'string' && arg.startsWith('--ssh-host=') && arg.slice('--ssh-host='.length).trim().length > 0); ` +
+    `const __agyWantsNewWindow = !__agyHasDeepLink && !__agyHasSshHost && ${argvName}.some((arg) => arg === '--new-window' || arg === '--antigravity-new-window'); ` +
     `if (__agyWantsNewWindow) { ` +
-    `(0, ${utilsMod}.createWindow)(DEV_URL ?? \`\${${windowOriginExpr}}:\${(0, ${lsMod}.getLsPort)()}/\`, storageManager, { cascade: true }); ` +
-    `} else { ` +
-    `(0, ${utilsMod}.showOrCreateWindow)((0, ${lsMod}.getLsPort)()); ` +
+    `const __agyDevUrl = typeof DEV_URL !== 'undefined' && DEV_URL ? DEV_URL : process.env.DEV_URL; ` +
+    `return ${createWindowExpr}(__agyDevUrl ?? \`\${${windowOriginExpr}}:\${${lsPortExpr}}/\`, storageManager, { cascade: true }); ` +
     `} ` +
-    `${electronMod}.app.focus({ steal: true }); ` +
-    `}`;
+    `return ${originalCall}; ` +
+    `})()`;
 
-  const updatedMatch = fullMatch.replace(oldIfBlock, replacementIfBlock);
-  const updated = source.slice(0, match.index) + updatedMatch + source.slice(match.index + fullMatch.length);
+  const absCallStart = bodyOpenIdx + 1 + callMatch.index;
+  const absCallEnd = bodyOpenIdx + 1 + callCloseParenIdx + 1;
+  const updated = source.slice(0, absCallStart) + replacementCall + source.slice(absCallEnd);
   return { status: "applied", content: updated };
 }
 
@@ -70,11 +118,35 @@ export function applyTrayNewWindowPatch(source) {
     return { status: "already-applied", content: source };
   }
 
-  const match = findUniqueMatch(
+  const trayCallMatch = findUniqueMatch(
     source,
-    /(\{\s*label:\s*`Open \$\{([A-Za-z_$][\w$]*)\.app\.getName\(\)\}`,\s*click:\s*\(\)\s*=>\s*\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.showOrCreateWindow\s*\)\(\s*\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.getLsPort\s*\)\(\)\s*\),\s*\},)/g,
+    /(?:\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.createTray\s*\)|([A-Za-z_$][\w$]*)\.createTray|\bcreateTray)\s*\(\s*\[/g,
   );
-  if (!match) {
+  if (!trayCallMatch) {
+    return {
+      status: "drift",
+      reason: "Could not uniquely locate createTray([...]) call in dist/main.js",
+      content: source,
+    };
+  }
+
+  const openBracketIdx = trayCallMatch.index + trayCallMatch[0].length - 1;
+  const closeBracketIdx = findMatchingDelimiter(source, openBracketIdx, "[", "]");
+  if (closeBracketIdx === -1) {
+    return {
+      status: "drift",
+      reason: "Could not find closing bracket for createTray([...]) array in dist/main.js",
+      content: source,
+    };
+  }
+
+  const arrayBody = source.slice(openBracketIdx + 1, closeBracketIdx);
+  const objects = splitTopLevelObjects(arrayBody);
+  const showOrCreateMatches = objects.filter((obj) => obj.text.includes("showOrCreateWindow"));
+  const openLabelMatches = objects.filter((obj) => /\blabel\s*:\s*(?:`Open |['"]Open )/.test(obj.text));
+  const candidates = showOrCreateMatches.length > 0 ? showOrCreateMatches : openLabelMatches;
+
+  if (candidates.length !== 1) {
     return {
       status: "drift",
       reason: "Could not uniquely locate 'Open <app>' tray menu item in dist/main.js",
@@ -82,24 +154,42 @@ export function applyTrayNewWindowPatch(source) {
     };
   }
 
-  const [anchor, , electronMod, utilsMod, lsMod] = match;
+  const targetObj = candidates[0];
+  const electronMod = findModuleName(source, "electron");
+  const utilsMod = findModuleName(source, "./utils");
+  const lsMod = findModuleName(source, "./languageServer");
   const constantsMod = findConstantsModuleName(source);
-  const windowOriginExpr = constantsMod ? `${constantsMod}.WINDOW_ORIGIN` : "'https://127.0.0.1'";
+
+  const createWindowExpr = utilsMod
+    ? `(0, ${utilsMod}.createWindow)`
+    : `require('./utils').createWindow`;
+  const lsPortExpr = lsMod
+    ? `(0, ${lsMod}.getLsPort)()`
+    : `require('./languageServer').getLsPort()`;
+  const windowOriginExpr = constantsMod
+    ? `${constantsMod}.WINDOW_ORIGIN`
+    : `require('./constants').WINDOW_ORIGIN`;
+  const focusExpr = electronMod
+    ? `${electronMod}.app.focus({ steal: true })`
+    : `require('electron').app.focus({ steal: true })`;
+
+  const afterObjIdx = skipTrivia(arrayBody, targetObj.end + 1);
+  const hasTrailingComma = arrayBody[afterObjIdx] === ",";
+  const absInsertIdx = openBracketIdx + 1 + (hasTrailingComma ? afterObjIdx + 1 : targetObj.end + 1);
+  const leadingComma = hasTrailingComma ? "" : ",";
 
   const trayItem =
-    `\n            ${marker}\n` +
+    `${leadingComma}\n            ${marker}\n` +
     `            {\n` +
     `                label: 'New Window',\n` +
     `                click: () => {\n` +
-    `                    (0, ${utilsMod}.createWindow)(DEV_URL ?? \`\${${windowOriginExpr}}:\${(0, ${lsMod}.getLsPort)()}/\`, storageManager, { cascade: true });\n` +
-    `                    ${electronMod}.app.focus({ steal: true });\n` +
+    `                    const __agyDevUrl = typeof DEV_URL !== 'undefined' && DEV_URL ? DEV_URL : process.env.DEV_URL;\n` +
+    `                    ${createWindowExpr}(__agyDevUrl ?? \`\${${windowOriginExpr}}:\${${lsPortExpr}}/\`, storageManager, { cascade: true });\n` +
+    `                    ${focusExpr};\n` +
     `                },\n` +
     `            },`;
 
-  const updated =
-    source.slice(0, match.index + anchor.length) +
-    trayItem +
-    source.slice(match.index + anchor.length);
+  const updated = source.slice(0, absInsertIdx) + trayItem + source.slice(absInsertIdx);
   return { status: "applied", content: updated };
 }
 
@@ -109,51 +199,68 @@ export function applyIpcWindowNewPatch(source) {
     return { status: "already-applied", content: source };
   }
 
-  const match = findUniqueMatch(
-    source,
-    /(([A-Za-z_$][\w$]*)\.ipcMain\.handle\(\s*(['"])window:close\3\s*,\s*async\s*\(\s*event\s*\)\s*=>\s*\{\s*const\s+win\s*=\s*(?:getTargetHubWindow|windowForSender)\(event\?\.sender\);\s*if\s*\(\s*win\s*\)\s*\{\s*win\.close\(\);\s*\}\s*\}\s*\);)/g,
-  );
-  if (!match) {
+  const anchorChannels = ["window:close", "window:minimize", "window:maximize"];
+  let anchorMatch = null;
+  for (const channel of anchorChannels) {
+    const escaped = channel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const candidate = findUniqueMatch(
+      source,
+      new RegExp(`(?:([A-Za-z_$][\\w$]*)\\.)?ipcMain\\.handle\\(\\s*(['"])${escaped}\\2\\s*,`, "g"),
+    );
+    if (candidate) {
+      anchorMatch = candidate;
+      break;
+    }
+  }
+
+  if (!anchorMatch) {
     return {
       status: "drift",
-      reason: "Could not uniquely locate window:close IPC handler in dist/ipcHandlers.js",
+      reason: "Could not uniquely locate window:close/minimize/maximize IPC handler in dist/ipcHandlers.js",
       content: source,
     };
   }
 
-  const utilsMod = findModuleName(source, "./utils");
-  const wcvIpcMod = findModuleName(source, "./wcvIpcHandlers");
-  const windowBackendsMod = findModuleName(source, "./remote/windowBackends");
-  if (!utilsMod || !wcvIpcMod || !windowBackendsMod) {
+  const openParenIdx = source.indexOf("(", anchorMatch.index);
+  const closeParenIdx = findMatchingDelimiter(source, openParenIdx, "(", ")");
+  if (closeParenIdx === -1) {
     return {
       status: "drift",
-      reason: "Could not locate required module imports (utils, wcvIpcHandlers, remote/windowBackends) in dist/ipcHandlers.js",
+      reason: "Could not find closing parenthesis for IPC handler anchor in dist/ipcHandlers.js",
       content: source,
     };
   }
 
-  const [anchor, , electronMod] = match;
+  let insertIdx = closeParenIdx + 1;
+  const afterParenIdx = skipTrivia(source, insertIdx);
+  if (source[afterParenIdx] === ";") {
+    insertIdx = afterParenIdx + 1;
+  }
+
+  const electronMod = anchorMatch[1] || findModuleName(source, "electron");
+  const electronExpr = electronMod ? electronMod : `require('electron')`;
+
   const handler =
     `\n    ${marker}\n` +
-    `    ${electronMod}.ipcMain.handle('window:new', async (event) => {\n` +
-    `        const allowed = (0, ${windowBackendsMod}.remoteBackendOf)(event?.sender)\n` +
+    `    ${electronExpr}.ipcMain.handle('window:new', async (event) => {\n` +
+    `        const wcvIpc = require('./wcvIpcHandlers');\n` +
+    `        const windowBackends = require('./remote/windowBackends');\n` +
+    `        const allowed = (0, windowBackends.remoteBackendOf)(event?.sender)\n` +
     `            ? Boolean(event?.senderFrame && event.senderFrame === event.sender.mainFrame)\n` +
-    `            : (0, ${wcvIpcMod}.isAuthorizedHubMainFrameEvent)(event);\n` +
+    `            : (0, wcvIpc.isAuthorizedHubMainFrameEvent)(event);\n` +
     `        if (!allowed) {\n` +
     `            throw new Error('Unauthorized window:new sender');\n` +
     `        }\n` +
+    `        const utils = require('./utils');\n` +
     `        const constants = require('./constants');\n` +
     `        const languageServer = require('./languageServer');\n` +
     `        const targetUrl = process.env.DEV_URL || \`\${constants.WINDOW_ORIGIN}:\${languageServer.getLsPort()}/\`;\n` +
-    `        (0, ${utilsMod}.createWindow)(targetUrl, storageManager, { cascade: true });\n` +
-    `        ${electronMod}.app.focus({ steal: true });\n` +
+    `        (0, utils.createWindow)(targetUrl, storageManager, { cascade: true });\n` +
+    `        ${electronExpr}.app.focus({ steal: true });\n` +
     `        return true;\n` +
     `    });`;
 
-  const updated =
-    source.slice(0, match.index + anchor.length) +
-    handler +
-    source.slice(match.index + anchor.length);
+  const updated = source.slice(0, insertIdx) + handler + source.slice(insertIdx);
   return { status: "applied", content: updated };
 }
 
@@ -164,19 +271,14 @@ export function applyPreloadWindowMenuPatch(source) {
   }
 
   const electronMod = findModuleName(source, "electron");
-  const match = findUniqueMatch(
-    source,
-    /(if\s*\(\s*!isRemoteWindow\s*\)\s*\{\s*(?:install[A-Za-z0-9_$]+\(\);\s*)+\})/g,
-  );
-  if (!electronMod || !match) {
+  if (!electronMod) {
     return {
       status: "drift",
-      reason: "Could not uniquely locate preload bootstrap block in dist/preload.js",
+      reason: "Could not locate electron require binding in dist/preload.js",
       content: source,
     };
   }
 
-  const [anchor] = match;
   const injection =
     `\n${marker}\n` +
     `function installWindowMenuNewWindowButton() {\n` +
@@ -250,10 +352,7 @@ export function applyPreloadWindowMenuPatch(source) {
     `}\n` +
     `installWindowMenuNewWindowButton();`;
 
-  const updated =
-    source.slice(0, match.index + anchor.length) +
-    injection +
-    source.slice(match.index + anchor.length);
+  const updated = `${source.trimEnd()}\n${injection}\n`;
   return { status: "applied", content: updated };
 }
 
